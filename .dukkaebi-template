@@ -1,0 +1,5 @@
+[template]
+	revision = b96ae28c8f4f222f9ebba8bee2831891feba601e
+	service = auth
+	port = 8088
+	features = 
