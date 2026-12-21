@@ -11,6 +11,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15
       postgres:
         image: postgres:17
         env:
@@ -22,6 +27,7 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       AUTH_TEST_DB_URL: jdbc:postgresql://localhost:5432/auth_test
+      AUTH_TEST_REDIS_PORT: 6379
       AUTH_TEST_DB_USER: postgres
       AUTH_TEST_DB_PASSWORD: test-only
     steps:

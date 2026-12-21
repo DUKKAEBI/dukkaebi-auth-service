@@ -12,6 +12,16 @@ spring:
     server:
       host: 127.0.0.1
       port: ${AUTH_GRPC_PORT:9090}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:16379}
+      username: ${REDIS_USERNAME:auth}
+      password: ${REDIS_PASSWORD:}
+      connect-timeout: 2s
+      timeout: 2s
+      repositories:
+        enabled: false
   lifecycle:
     timeout-per-shutdown-phase: 20s
   mail:
@@ -61,5 +71,7 @@ jwt:
   access-token-expiration: ${JWT_ACCESS_TOKEN_EXPIRATION:30m}
 
 auth:
+  refresh-token:
+    expiration: ${REFRESH_TOKEN_EXPIRATION:14d}
   mail-from: ${AUTH_MAIL_FROM:auth@localhost}
   reset-page: ${PASSWORD_RESET_PAGE:http://localhost:5173/reset-password}

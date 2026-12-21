@@ -63,6 +63,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("org.springframework.boot:spring-boot-starter-data-redis")
     implementation("org.springframework.boot:spring-boot-starter-mail")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
@@ -90,6 +91,7 @@ tasks.withType<JavaCompile> {
 tasks.withType<Test> {
     useJUnitPlatform()
     inputs.property("withPostgresTests", providers.environmentVariable("AUTH_TEST_DB_URL").isPresent)
+    inputs.property("withRedisTests", providers.environmentVariable("AUTH_TEST_REDIS_PORT").isPresent)
     systemProperty("user.timezone", "UTC")
 }
 
