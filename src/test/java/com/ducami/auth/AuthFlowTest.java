@@ -2,6 +2,7 @@ package com.ducami.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
@@ -10,11 +11,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.ducami.auth.application.auth.CredentialTokens;
 import com.ducami.auth.application.port.in.AuthRecoveryUseCase;
 import com.ducami.auth.application.port.in.EmailVerificationUseCase;
 import com.ducami.auth.application.port.in.LoginUseCase;
-import com.ducami.auth.application.port.in.SessionUseCase;
 import com.ducami.auth.application.port.in.SignUpUseCase;
+import com.ducami.auth.application.port.in.TokenUseCase;
 import com.ducami.auth.application.port.in.UserUseCase;
 import com.ducami.auth.application.port.in.command.LoginCommand;
 import com.ducami.auth.application.port.in.command.SignUpCommand;
@@ -22,6 +24,7 @@ import com.ducami.auth.application.port.in.result.TokenResult;
 import com.ducami.auth.application.port.out.AuthMailPort;
 import com.ducami.auth.domain.model.UserRoleType;
 import com.ducami.common.core.exception.DomainException;
+import com.ducami.common.security.jwt.JwtSession;
 import com.ducami.contracts.user.v1.GetUserRequest;
 import com.ducami.contracts.user.v1.UserServiceGrpc;
 import com.nimbusds.jose.jwk.JWKSet;
@@ -51,6 +54,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.grpc.client.interceptor.security.BearerTokenAuthenticationInterceptor;
 import org.springframework.grpc.server.lifecycle.GrpcServerLifecycle;
 import org.springframework.http.HttpHeaders;
@@ -73,12 +77,21 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(properties = "spring.grpc.server.port=0")
 @AutoConfigureMockMvc
 @EnabledIfEnvironmentVariable(named = "AUTH_TEST_DB_URL", matches = ".+")
+@EnabledIfEnvironmentVariable(named = "AUTH_TEST_REDIS_PORT", matches = ".+")
 class AuthFlowTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry props) throws Exception {
         props.add("spring.datasource.url", () -> System.getenv("AUTH_TEST_DB_URL"));
         props.add("spring.datasource.username", () -> System.getenv("AUTH_TEST_DB_USER"));
         props.add("spring.datasource.password", () -> System.getenv("AUTH_TEST_DB_PASSWORD"));
+        props.add("spring.data.redis.host", () -> "127.0.0.1");
+        props.add("spring.data.redis.port", () -> System.getenv("AUTH_TEST_REDIS_PORT"));
+        props.add(
+                "spring.data.redis.username",
+                () -> System.getenv().getOrDefault("AUTH_TEST_REDIS_USERNAME", "default"));
+        props.add(
+                "spring.data.redis.password",
+                () -> System.getenv().getOrDefault("AUTH_TEST_REDIS_PASSWORD", ""));
         var rsa = KeyPairGenerator.getInstance("RSA");
         rsa.initialize(2048);
         var key =
@@ -88,11 +101,12 @@ class AuthFlowTest {
 
     @Autowired SignUpUseCase signUp;
     @Autowired LoginUseCase loginUseCase;
-    @Autowired SessionUseCase sessions;
+    @Autowired TokenUseCase tokenUseCase;
     @Autowired AuthRecoveryUseCase recovery;
     @Autowired EmailVerificationUseCase emails;
     @Autowired UserUseCase userUseCase;
     @Autowired JdbcClient db;
+    @Autowired StringRedisTemplate redis;
     @Autowired JwtDecoder decoder;
     @Autowired GrpcServerLifecycle grpcServer;
     @Autowired RSAKey signingKey;
@@ -183,8 +197,40 @@ class AuthFlowTest {
                             ex ->
                                     assertThat(ex.getStatus().getCode())
                                             .isEqualTo(Status.Code.PERMISSION_DENIED));
+            tokenUseCase.logout(
+                    userId, UUID.fromString(decoder.decode(token).getClaimAsString("sid")));
+            assertThatThrownBy(() -> authenticated.getUser(ownUser))
+                    .isInstanceOfSatisfying(
+                            StatusRuntimeException.class,
+                            ex ->
+                                    assertThat(ex.getStatus().getCode())
+                                            .isEqualTo(Status.Code.UNAUTHENTICATED));
         } finally {
             channel.shutdownNow();
+        }
+    }
+
+    @Test
+    void http_publicEndpointsAreMethodSpecificAndDefaultToAuthenticated() throws Exception {
+        mvc.perform(get("/.well-known/jwks.json"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keys[0].kty").value("RSA"));
+        mvc.perform(get("/actuator/health/liveness")).andExpect(status().isOk());
+
+        for (String path :
+                List.of(
+                        "/api/v1/auth/sign-in",
+                        "/api/v1/auth/refresh",
+                        "/api/v1/users/me",
+                        "/api/v1/auth/unknown")) {
+            mvc.perform(get(path))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(result -> assertThat(result.getRequest().getSession(false)).isNull())
+                    .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
+        }
+        for (String path :
+                List.of("/.well-known/jwks.json", "/api/v1/auth/logout", "/actuator/info")) {
+            mvc.perform(post(path)).andExpect(status().isUnauthorized());
         }
     }
 
@@ -206,7 +252,7 @@ class AuthFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.loginId").value(login));
         mvc.perform(get("/internal/session").header(HttpHeaders.AUTHORIZATION, bearer))
-                .andExpect(status().isNoContent());
+                .andExpect(status().isNotFound());
 
         var refreshRequest = Map.of("token", tokens.refreshToken());
         var refreshed =
@@ -215,19 +261,128 @@ class AuthFlowTest {
                         .andReturn();
         var nextTokens = readTokens(refreshed);
         assertThat(nextTokens.refreshToken()).isNotBlank().isNotEqualTo(tokens.refreshToken());
-        mvc.perform(postAuthJson("refresh", refreshRequest))
-                .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.error.code").value("SESSION_INVALID"));
+        var oldJwt = decoder.decode(tokens.accessToken());
+        var newJwt = decoder.decode(nextTokens.accessToken());
+        assertThat(newJwt.getClaimAsString("sid")).isEqualTo(oldJwt.getClaimAsString("sid"));
+        assertThat(newJwt.getId()).isNotEqualTo(oldJwt.getId());
 
         String nextBearer = "Bearer " + nextTokens.accessToken();
         mvc.perform(post("/api/v1/auth/logout").header(HttpHeaders.AUTHORIZATION, nextBearer))
                 .andExpect(status().isOk());
-        mvc.perform(get("/internal/session").header(HttpHeaders.AUTHORIZATION, nextBearer))
+        mvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, nextBearer))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"));
         mvc.perform(postAuthJson("refresh", Map.of("token", nextTokens.refreshToken())))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error.code").value("SESSION_INVALID"));
+    }
+
+    @Test
+    void replayRevokesOnlyTheAffectedLoginEvenAfterMultipleRotations() throws Exception {
+        register();
+        var pc = loginWith(password);
+        var phone = loginWith(password);
+        var rotated = tokenUseCase.refresh(pc.refreshToken());
+        var latest = tokenUseCase.refresh(rotated.refreshToken());
+
+        mvc.perform(postAuthJson("refresh", Map.of("token", pc.refreshToken())))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("SESSION_INVALID"));
+        for (var revoked : List.of(pc, rotated, latest)) {
+            assertThatThrownBy(() -> decoder.decode(revoked.accessToken()))
+                    .isInstanceOf(JwtValidationException.class);
+            assertThatThrownBy(() -> tokenUseCase.refresh(revoked.refreshToken()))
+                    .isInstanceOf(DomainException.class);
+        }
+        assertThat(decoder.decode(phone.accessToken()).getSubject()).isNotBlank();
+        assertThat(tokenUseCase.refresh(phone.refreshToken()).accessToken()).isNotBlank();
+    }
+
+    @Test
+    void expiredAccessCanBeRefreshedUntilTheLoginIsRevoked() {
+        register();
+        var tokens = loginWith(password);
+        var jwt = decoder.decode(tokens.accessToken());
+        assertThat(jwt.getExpiresAt()).isEqualTo(now.plusSeconds(1800));
+        when(clock.instant()).thenReturn(now.plusSeconds(1800));
+        assertThatThrownBy(() -> decoder.decode(tokens.accessToken()))
+                .isInstanceOf(JwtValidationException.class);
+        var refreshed = tokenUseCase.refresh(tokens.refreshToken());
+        assertThat(decoder.decode(refreshed.accessToken()).getClaimAsString("sid"))
+                .isEqualTo(jwt.getClaimAsString("sid"));
+    }
+
+    @Test
+    void redisStoresOnlyDigestsAndExpiresEachLoginIndependently() {
+        register();
+        var first = loginWith(password);
+        var second = loginWith(password);
+        var jwt = decoder.decode(first.accessToken());
+        var sid = jwt.getClaimAsString("sid");
+        var digest = CredentialTokens.digest(first.refreshToken());
+        var uid = Long.parseLong(jwt.getSubject());
+        String key = "auth:refresh:{" + uid + "}";
+        String lookup = "auth:rt:" + digest;
+        var fields = redis.<String, String>opsForHash();
+        assertThat(fields.get(key, sid)).isEqualTo(digest);
+        assertThat(fields.get(JwtSession.key(uid), sid)).isEqualTo("MEMBER");
+        assertThat(redis.opsForValue().get(lookup)).isEqualTo(uid + ":" + sid);
+        for (var hash : List.of(key, JwtSession.key(uid))) {
+            assertThat(fields.getTimeToLive(hash, List.of(sid)).ttlOf(sid))
+                    .isBetween(Duration.ofDays(14).minusSeconds(10), Duration.ofDays(14));
+        }
+        assertThat(redis.getExpire(lookup))
+                .isBetween(
+                        Duration.ofDays(14).minusSeconds(10).toSeconds(),
+                        Duration.ofDays(14).toSeconds());
+        assertThatThrownBy(() -> tokenUseCase.refresh(CredentialTokens.randomToken()))
+                .isInstanceOf(DomainException.class);
+        assertThat(decoder.decode(first.accessToken()).getSubject()).isEqualTo(jwt.getSubject());
+
+        fields.expire(key, Duration.ZERO, List.of(sid));
+        fields.expire(JwtSession.key(uid), Duration.ZERO, List.of(sid));
+        assertThatThrownBy(() -> decoder.decode(first.accessToken()))
+                .isInstanceOf(JwtValidationException.class);
+        assertThatThrownBy(() -> tokenUseCase.refresh(first.refreshToken()))
+                .isInstanceOf(DomainException.class);
+        assertThat(tokenUseCase.refresh(second.refreshToken()).accessToken()).isNotBlank();
+        assertThat(first.toString()).doesNotContain(first.accessToken(), first.refreshToken());
+    }
+
+    @Test
+    void rotationRenewsOnlyTheNewTokenAndItsLogin() {
+        register();
+        var tokens = loginWith(password);
+        var jwt = decoder.decode(tokens.accessToken());
+        long userId = Long.parseLong(jwt.getSubject());
+        String sid = jwt.getClaimAsString("sid");
+        String previous = "auth:rt:" + CredentialTokens.digest(tokens.refreshToken());
+        var hashes = List.of("auth:refresh:{" + userId + "}", JwtSession.key(userId));
+        var fields = redis.<String, String>opsForHash();
+
+        // The preceding digest must not live longer just because its successor was issued.
+        redis.expire(previous, Duration.ofMinutes(1));
+        for (String hash : hashes) {
+            fields.expire(hash, Duration.ofMinutes(1), List.of(sid));
+        }
+
+        var next = tokenUseCase.refresh(tokens.refreshToken());
+        assertThat(redis.getExpire(previous)).isBetween(1L, 60L);
+        String current = "auth:rt:" + CredentialTokens.digest(next.refreshToken());
+        assertThat(redis.getExpire(current))
+                .isBetween(
+                        Duration.ofDays(14).minusSeconds(10).toSeconds(),
+                        Duration.ofDays(14).toSeconds());
+        for (String hash : hashes) {
+            assertThat(fields.getTimeToLive(hash, List.of(sid)).ttlOf(sid))
+                    .isBetween(Duration.ofDays(14).minusSeconds(10), Duration.ofDays(14));
+        }
+
+        redis.delete(previous);
+        assertThatThrownBy(() -> tokenUseCase.refresh(tokens.refreshToken()))
+                .isInstanceOf(DomainException.class);
+        assertThat(decoder.decode(next.accessToken()).getSubject()).isEqualTo(jwt.getSubject());
+        assertThat(tokenUseCase.refresh(next.refreshToken()).accessToken()).isNotBlank();
     }
 
     private MockHttpServletRequestBuilder postAuthJson(String endpoint, Object body) {
@@ -263,9 +418,9 @@ class AuthFlowTest {
 
         assertThatThrownBy(() -> decoder.decode(tokens.refreshToken()))
                 .isInstanceOf(JwtException.class);
-        assertThatThrownBy(() -> sessions.refresh(tokens.accessToken()))
+        assertThatThrownBy(() -> tokenUseCase.refresh(tokens.accessToken()))
                 .isInstanceOf(DomainException.class);
-        assertThat(sessions.refresh(tokens.refreshToken()).refreshToken())
+        assertThat(tokenUseCase.refresh(tokens.refreshToken()).refreshToken())
                 .isNotEqualTo(tokens.refreshToken());
     }
 
@@ -279,7 +434,7 @@ class AuthFlowTest {
                     () -> {
                         gate.await();
                         try {
-                            return Optional.of(sessions.refresh(tokens.refreshToken()));
+                            return Optional.of(tokenUseCase.refresh(tokens.refreshToken()));
                         } catch (DomainException ex) {
                             assertThat(ex.getStatusCode().getStatus()).isEqualTo(401);
                             return Optional.empty();
@@ -296,10 +451,10 @@ class AuthFlowTest {
             assertThat(winners).hasSize(1);
             var winner = winners.getFirst();
             assertThat(winner.accessToken()).isNotEqualTo(tokens.accessToken());
-            assertThat(decoder.decode(winner.accessToken()).getExpiresAt())
-                    .isEqualTo(now.plusSeconds(1800));
-            when(clock.instant()).thenReturn(now.plus(Duration.ofDays(14)));
-            assertThatThrownBy(() -> sessions.refresh(winner.refreshToken()))
+            // The second request replays the consumed token and closes this login.
+            assertThatThrownBy(() -> decoder.decode(winner.accessToken()))
+                    .isInstanceOf(JwtValidationException.class);
+            assertThatThrownBy(() -> tokenUseCase.refresh(winner.refreshToken()))
                     .isInstanceOf(DomainException.class);
         }
     }
@@ -318,12 +473,15 @@ class AuthFlowTest {
         assertThatThrownBy(() -> recovery.reset(reset.get(), "changed-password"))
                 .isInstanceOf(DomainException.class);
         recovery.requestReset(login, email);
+        var recent = loginWith(password);
         recovery.reset(reset.get(), "changed-password");
+        assertThatThrownBy(() -> decoder.decode(recent.accessToken()))
+                .isInstanceOf(JwtValidationException.class);
         assertThatThrownBy(() -> recovery.reset(reset.get(), "changed-again"))
                 .isInstanceOf(DomainException.class);
-        assertThatThrownBy(() -> sessions.refresh(first.refreshToken()))
+        assertThatThrownBy(() -> tokenUseCase.refresh(first.refreshToken()))
                 .isInstanceOf(DomainException.class);
-        assertThatThrownBy(() -> sessions.refresh(other.refreshToken()))
+        assertThatThrownBy(() -> tokenUseCase.refresh(other.refreshToken()))
                 .isInstanceOf(DomainException.class);
         assertThatThrownBy(() -> loginWith(password)).isInstanceOf(DomainException.class);
         assertThat(loginWith("changed-password").accessToken()).isNotBlank();
@@ -371,6 +529,8 @@ class AuthFlowTest {
     void roles_change_invalidatesOldAccessAndRefreshLoadsAllCurrentRoles() {
         register();
         var initial = loginWith(password);
+        var secondDevice = loginWith(password);
+        var otherJwt = decoder.decode(secondDevice.accessToken());
         var initialJwt = decoder.decode(initial.accessToken());
         long userId = Long.parseLong(initialJwt.getSubject());
         assertThat(initialJwt.getClaimAsStringList("roles")).containsExactly("MEMBER");
@@ -381,16 +541,30 @@ class AuthFlowTest {
         db.sql("insert into user_roles(user_id, role) values (?, 'ADMIN')").param(userId).update();
         assertThatThrownBy(() -> decoder.decode(initial.accessToken()))
                 .isInstanceOf(JwtValidationException.class);
-        var both = sessions.refresh(initial.refreshToken());
+        var both = tokenUseCase.refresh(initial.refreshToken());
+        await().atMost(Duration.ofSeconds(8))
+                .untilAsserted(() ->
+                        assertThat(
+                                        redis.opsForHash()
+                                                .get(
+                                                        JwtSession.key(userId),
+                                                        otherJwt.getClaimAsString("sid")))
+                                .isNull());
+        assertThat(
+                        redis.opsForHash()
+                                .get(JwtSession.key(userId), initialJwt.getClaimAsString("sid")))
+                .isEqualTo("ADMIN,MEMBER");
         assertThat(decoder.decode(both.accessToken()).getClaimAsStringList("roles"))
                 .containsExactlyInAnyOrder("MEMBER", "ADMIN");
         assertThat(userUseCase.getUser(userId).roles())
                 .containsExactlyInAnyOrder(UserRoleType.MEMBER, UserRoleType.ADMIN);
         db.sql("delete from user_roles where user_id=? and role='ADMIN'").param(userId).update();
+        await().atMost(Duration.ofSeconds(8))
+                .untilAsserted(() -> assertThat(redis.hasKey(JwtSession.key(userId))).isFalse());
         assertThatThrownBy(() -> decoder.decode(both.accessToken()))
                 .isInstanceOf(JwtValidationException.class);
         assertThat(
-                        decoder.decode(sessions.refresh(both.refreshToken()).accessToken())
+                        decoder.decode(tokenUseCase.refresh(both.refreshToken()).accessToken())
                                 .getClaimAsStringList("roles"))
                 .containsExactly("MEMBER");
     }
@@ -415,11 +589,13 @@ class AuthFlowTest {
         userUseCase.changePassword(id, sid, password, "new-password");
         assertThatThrownBy(() -> decoder.decode(other.accessToken()))
                 .isInstanceOf(JwtValidationException.class);
+        assertThatThrownBy(() -> tokenUseCase.refresh(other.refreshToken()))
+                .isInstanceOf(DomainException.class);
         assertThat(decoder.decode(tokens.accessToken()).getSubject()).isEqualTo(Long.toString(id));
         userUseCase.withdraw(id, "new-password");
         assertThatThrownBy(() -> decoder.decode(tokens.accessToken()))
                 .isInstanceOf(JwtValidationException.class);
-        assertThatThrownBy(() -> sessions.refresh(tokens.refreshToken()))
+        assertThatThrownBy(() -> tokenUseCase.refresh(tokens.refreshToken()))
                 .isInstanceOf(DomainException.class);
     }
 }
