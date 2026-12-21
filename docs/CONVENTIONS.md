@@ -107,5 +107,5 @@ REST 어댑터에서 오류를 직접 반환할 때는 `ApiResponse.error(Common
 
 ## 10. 새 서비스 만들기
 ```bash
-scripts/new-service.sh catalog 8084 --with amqp
+scripts/new-service.sh notice 8085 --with amqp
 ```
