@@ -1,3 +1,6 @@
+jwt:
+  private-key: ${JWT_PRIVATE_KEY:file:../dukkaebi-infrastructure/.local/jwt.key}
+
 logging:
   level:
     com.ducami: DEBUG

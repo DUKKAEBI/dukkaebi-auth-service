@@ -3,13 +3,14 @@ package com.ducami.auth.infra.security.jwt;
 import com.ducami.auth.application.port.out.AccessTokenPort;
 import com.ducami.auth.domain.model.UserRoleType;
 import com.ducami.auth.infra.security.config.JwtProperties;
-import com.ducami.common.security.jwt.JwtPayloadParser;
-import java.time.Duration;
-import java.time.Instant;
+import com.ducami.common.security.jwt.JwtConstants;
+import java.time.Clock;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
@@ -17,28 +18,32 @@ import org.springframework.stereotype.Component;
 
 @Component
 @RequiredArgsConstructor
-public class JwtAccessTokenProvider implements AccessTokenPort {
+public class JwtProvider implements AccessTokenPort {
 
-    private static final Duration ACCESS_TOKEN_LIFETIME = Duration.ofMinutes(30);
+    private static final JwsHeader HEADER = JwsHeader.with(SignatureAlgorithm.RS256).build();
 
     private final JwtProperties jwtProperties;
     private final JwtEncoder jwtEncoder;
+    private final Clock clock;
 
     @Override
-    public String issue(long userId, Set<UserRoleType> roles, UUID sessionId, Instant now) {
+    public String createAccessToken(long userId, Set<UserRoleType> roles, UUID sessionId) {
         var roleNames = roles.stream().sorted().map(Enum::name).toList();
+        var issuedAt = clock.instant();
+        var expiresAt = issuedAt.plus(jwtProperties.accessTokenExpiration());
+
         var claims =
                 JwtClaimsSet.builder()
                         .issuer(jwtProperties.issuer())
-                        .audience(List.of(JwtPayloadParser.AUDIENCE))
+                        .audience(List.of(JwtConstants.AUDIENCE))
                         .subject(Long.toString(userId))
                         .id(UUID.randomUUID().toString())
-                        .issuedAt(now)
-                        .expiresAt(now.plus(ACCESS_TOKEN_LIFETIME))
-                        .claim(JwtPayloadParser.SESSION_ID_CLAIM, sessionId.toString())
-                        .claim(JwtPayloadParser.ROLES_CLAIM, roleNames)
+                        .issuedAt(issuedAt)
+                        .expiresAt(expiresAt)
+                        .claim(JwtConstants.SESSION_ID, sessionId.toString())
+                        .claim(JwtConstants.ROLES, roleNames)
                         .build();
 
-        return jwtEncoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
+        return jwtEncoder.encode(JwtEncoderParameters.from(HEADER, claims)).getTokenValue();
     }
 }

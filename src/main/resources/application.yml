@@ -4,8 +4,6 @@ server:
   shutdown: graceful
 
 spring:
-  config:
-    import: classpath:security.yml
   application:
     name: dukkaebi-auth-service
   profiles:
@@ -60,6 +58,7 @@ management:
 jwt:
   issuer: ${JWT_ISSUER:http://localhost:8088}
   private-key: ${JWT_PRIVATE_KEY}
+  access-token-expiration: ${JWT_ACCESS_TOKEN_EXPIRATION:30m}
 
 auth:
   mail-from: ${AUTH_MAIL_FROM:auth@localhost}

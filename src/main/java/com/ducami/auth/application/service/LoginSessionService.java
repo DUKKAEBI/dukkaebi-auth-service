@@ -68,7 +68,8 @@ public class LoginSessionService implements SessionUseCase {
         if (roles.isEmpty()) {
             throw SESSION_INVALID.failure();
         }
-        return new TokenResult(accessTokenPort.issue(user.id(), roles, session, now), refresh);
+        return new TokenResult(
+                accessTokenPort.createAccessToken(user.id(), roles, session), refresh);
     }
 
     @Override
