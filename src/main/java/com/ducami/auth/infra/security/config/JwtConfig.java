@@ -1,7 +1,6 @@
 package com.ducami.auth.infra.security.config;
 
-import com.ducami.auth.application.port.out.LoginSessionPort;
-import com.ducami.common.security.jwt.JwtPayloadParser;
+import com.ducami.auth.infra.security.jwt.JwtSessionValidator;
 import com.ducami.common.security.jwt.JwtValidator;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.JWKSet;
@@ -16,16 +15,12 @@ import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPublicKeySpec;
-import java.time.Clock;
-import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
-import java.util.stream.Collectors;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.oauth2.core.OAuth2Error;
-import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
-import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
@@ -77,38 +72,31 @@ public class JwtConfig {
 
     @Bean
     public JwtDecoder jwtDecoder(
-            RSAKey key,
-            JwtProperties jwtProperties,
-            LoginSessionPort sessions,
-            Clock clock,
-            JwtTimestampValidator timestamps,
-            JwtValidator jwtValidator)
-            throws Exception {
-        var decoder = NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey()).build();
-        var tokenValidator =
+            RSAKey signingKey,
+            JwtProperties properties,
+            JwtTimestampValidator timestampValidator,
+            JwtValidator jwtValidator,
+            JwtSessionValidator sessionValidator)
+            throws JOSEException {
+        var decoder =
+                NimbusJwtDecoder.withPublicKey(signingKey.toRSAPublicKey())
+                        .signatureAlgorithm(SignatureAlgorithm.RS256)
+                        .build();
+
+        var issuerValidator = new JwtIssuerValidator(properties.issuer());
+        var claimsValidator =
                 JwtValidators.createDefaultWithValidators(
-                        List.of(
-                                timestamps,
-                                new JwtIssuerValidator(jwtProperties.issuer()),
-                                jwtValidator));
-        decoder.setJwtValidator(jwt -> {
-            var token = tokenValidator.validate(jwt);
-            if (token.hasErrors()) {
-                return token;
-            }
-            return validateSession(jwt, sessions, clock.instant());
-        });
+                        List.of(timestampValidator, issuerValidator, jwtValidator));
+        decoder.setJwtValidator(validateClaimsThenSession(claimsValidator, sessionValidator));
         return decoder;
     }
 
-    private static OAuth2TokenValidatorResult validateSession(
-            Jwt jwt, LoginSessionPort sessions, Instant now) {
-        var payload = JwtPayloadParser.parse(jwt);
-        var currentRoles = sessions.activeRoles(payload.userId(), payload.sessionId(), now);
-        var roleNames = currentRoles.stream().map(Enum::name).collect(Collectors.toSet());
-        if (roleNames.equals(payload.roles())) {
-            return OAuth2TokenValidatorResult.success();
-        }
-        return OAuth2TokenValidatorResult.failure(new OAuth2Error(OAuth2ErrorCodes.INVALID_TOKEN));
+    private OAuth2TokenValidator<Jwt> validateClaimsThenSession(
+            OAuth2TokenValidator<Jwt> claimsValidator, JwtSessionValidator sessionValidator) {
+        // Skip Redis and database lookups for invalid tokens.
+        return jwt -> {
+            var result = claimsValidator.validate(jwt);
+            return result.hasErrors() ? result : sessionValidator.validate(jwt);
+        };
     }
 }

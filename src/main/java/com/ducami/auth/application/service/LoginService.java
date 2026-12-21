@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class LoginService implements LoginUseCase {
     private final LoadUserPort loadUserPort;
     private final PasswordEncoder passwordEncoder;
-    private final LoginSessionService loginSessionService;
+    private final TokenService tokenService;
 
     @Override
     @Transactional
@@ -28,6 +28,6 @@ public class LoginService implements LoginUseCase {
         if (!passwordEncoder.matches(command.password(), user.password())) {
             throw CREDENTIALS_INVALID.failure();
         }
-        return loginSessionService.open(user);
+        return tokenService.issue(user.id());
     }
 }

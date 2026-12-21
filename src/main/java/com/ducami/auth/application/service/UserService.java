@@ -9,8 +9,8 @@ import com.ducami.auth.application.port.in.UserUseCase;
 import com.ducami.auth.application.port.in.result.UserResult;
 import com.ducami.auth.application.port.out.EmailChallengePort;
 import com.ducami.auth.application.port.out.LoadUserPort;
-import com.ducami.auth.application.port.out.LoginSessionPort;
 import com.ducami.auth.application.port.out.PublishUserUpdatePort;
+import com.ducami.auth.application.port.out.RefreshTokenPort;
 import com.ducami.auth.application.port.out.SaveUserPort;
 import com.ducami.auth.application.port.out.UserRolePort;
 import com.ducami.auth.domain.event.UserUpdatedEvent;
@@ -31,7 +31,7 @@ public class UserService implements UserUseCase, AvailabilityQuery, UserSummaryQ
     private final UserRolePort userRolePort;
     private final EmailVerificationService emailVerificationService;
     private final EmailChallengePort emailChallengePort;
-    private final LoginSessionPort loginSessionPort;
+    private final RefreshTokenPort refreshTokenPort;
     private final PasswordEncoder passwordEncoder;
     private final PublishUserUpdatePort publishUserUpdatePort;
 
@@ -97,7 +97,7 @@ public class UserService implements UserUseCase, AvailabilityQuery, UserSummaryQ
         var user = lock(userId);
         checkPassword(user, current);
         saveUserPort.changePassword(user.id(), passwordEncoder.encode(next));
-        loginSessionPort.closeOthers(userId, session);
+        refreshTokenPort.closeOthers(userId, session);
     }
 
     @Override
@@ -105,6 +105,7 @@ public class UserService implements UserUseCase, AvailabilityQuery, UserSummaryQ
         var user = lock(userId);
         checkPassword(user, password);
         emailChallengePort.deleteByEmail(user.email());
+        refreshTokenPort.closeAll(user.id());
         saveUserPort.delete(user.id());
     }
 }

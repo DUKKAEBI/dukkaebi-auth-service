@@ -6,8 +6,8 @@ import com.ducami.auth.application.auth.CredentialTokens;
 import com.ducami.auth.application.port.in.AuthRecoveryUseCase;
 import com.ducami.auth.application.port.out.AuthMailPort;
 import com.ducami.auth.application.port.out.LoadUserPort;
-import com.ducami.auth.application.port.out.LoginSessionPort;
 import com.ducami.auth.application.port.out.PasswordResetPort;
+import com.ducami.auth.application.port.out.RefreshTokenPort;
 import com.ducami.auth.application.port.out.SaveUserPort;
 import com.ducami.auth.domain.model.User;
 import java.time.Clock;
@@ -24,7 +24,7 @@ public class AuthRecoveryService implements AuthRecoveryUseCase {
     private final LoadUserPort loadUserPort;
     private final SaveUserPort saveUserPort;
     private final PasswordResetPort passwordResetPort;
-    private final LoginSessionPort loginSessionPort;
+    private final RefreshTokenPort refreshTokenPort;
     private final AuthMailPort authMailPort;
     private final PasswordEncoder passwordEncoder;
     private final Clock clock;
@@ -64,6 +64,6 @@ public class AuthRecoveryService implements AuthRecoveryUseCase {
             throw RESET_INVALID.failure();
         }
         saveUserPort.changePassword(user.id(), passwordEncoder.encode(nextPassword));
-        loginSessionPort.closeAll(user.id());
+        refreshTokenPort.closeAll(user.id());
     }
 }

@@ -14,8 +14,8 @@ import com.ducami.auth.application.port.in.AuthRecoveryUseCase;
 import com.ducami.auth.application.port.in.AvailabilityQuery;
 import com.ducami.auth.application.port.in.EmailVerificationUseCase;
 import com.ducami.auth.application.port.in.LoginUseCase;
-import com.ducami.auth.application.port.in.SessionUseCase;
 import com.ducami.auth.application.port.in.SignUpUseCase;
+import com.ducami.auth.application.port.in.TokenUseCase;
 import com.ducami.auth.application.port.in.result.TokenResult;
 import com.ducami.common.security.authentication.JwtPrincipal;
 import com.ducami.common.web.response.ApiResponse;
@@ -34,7 +34,7 @@ public class AuthController {
 
     private final SignUpUseCase signUpUseCase;
     private final LoginUseCase loginUseCase;
-    private final SessionUseCase sessionUseCase;
+    private final TokenUseCase tokenUseCase;
     private final EmailVerificationUseCase emailVerificationUseCase;
     private final AvailabilityQuery availabilityQuery;
     private final AuthRecoveryUseCase recoveryUseCase;
@@ -74,12 +74,12 @@ public class AuthController {
 
     @PostMapping("/refresh")
     public ApiResponse<TokenResult> refresh(@Valid @RequestBody RefreshTokenRequest request) {
-        return ApiResponse.success(sessionUseCase.refresh(request.token()));
+        return ApiResponse.success(tokenUseCase.refresh(request.token()));
     }
 
     @PostMapping("/logout")
     public ApiResponse<Void> logout(@AuthenticationPrincipal JwtPrincipal principal) {
-        sessionUseCase.logout(principal.userId(), principal.sessionId());
+        tokenUseCase.logout(principal.userId(), principal.sessionId());
         return ApiResponse.success();
     }
 
