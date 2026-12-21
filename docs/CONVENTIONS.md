@@ -96,7 +96,7 @@ REST 어댑터에서 오류를 직접 반환할 때는 `ApiResponse.error(Common
 - 비밀값(DB 비밀번호, RabbitMQ 계정, JWT 키)은 **환경변수만**, 기본값 없음. 저장소에는 `.env.example`만 커밋, `.env`는 git 제외.
 - Spring은 `.env`를 자동으로 읽지 않는다 → `scripts/run-local.sh`(export 후 bootRun) 또는 IDE/Compose로 주입.
 - 환경변수: `SERVER_PORT, DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, RABBITMQ_HOST, RABBITMQ_PORT, RABBITMQ_USER, RABBITMQ_PASSWORD`.
-- DB: 서비스당 database+계정 1개 (`user_db/user_svc`, `problem_db/problem_svc`, `submission_db/submission_svc`). 스키마 변경은 Flyway(`db/migration/V<n>__<desc>.sql`)만, `ddl-auto: validate`.
+- DB: 서비스당 database+계정 1개 (`auth_db/auth_svc`, `problem_db/problem_svc`, `submission_db/submission_svc`). 스키마 변경은 Flyway(`db/migration/V<n>__<desc>.sql`)만, `ddl-auto: validate`.
 
 ## 9. 코드 스타일 / Git
 - Java는 공백 4칸으로 들여쓰고 이어지는 줄은 8칸을 사용한다. IDE는 `.editorconfig`, Spotless는 Google Java Format의 AOSP 스타일을 적용한다. `./gradlew spotlessApply`로 정렬하고 CI는 `spotlessCheck`로 검사한다.
